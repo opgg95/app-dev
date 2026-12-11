@@ -1,11 +1,18 @@
+# from fastapi import FastAPI, HTTPException
 from fastapi import FastAPI
+from fastapi import HTTPException
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
-from pydantic import BaseModel, Field
 from fastapi import status
-    
-app = FastAPI()
+from schemas import BookCreate, BookResponse, ReviewCreate, ReviewResponse, WeatherResponse
 
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+GOOGLE_BOOKS_API_KEY = os.getenv("GOOGLE_BOOKS_API_KEY")
+
+app = FastAPI()
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 books = [
@@ -16,28 +23,15 @@ books = [
     {"id": 5, "title": "FastAPI로 배우는 백엔드", "author": "이영희", "year": 2024},
 ]
 
-#Pydantic으로 문자열을 검사한다.
-class BookCreate(BaseModel):
-    title: str = Field(min_length=1, max_length=100)
-    author: str = Field(min_length=1, max_length=50)
-    year: int = Field(ge=1900, le=2100)
-
-class BookResponse(BookCreate):
-    id : int  
-
-# @app.post("/books", response_model=BookResponse, status_code=status.HTTP_201_CREATED)
-# def create_book(book: BookCreate):
-#     new_id = max([b['id'] for b in books]) + 1
-#     new_book = {"id":new_id, "title":book.title, "author":book.author, "year":book.year}
-#     books.append(new_book)
-#     return new_book
-
-# book.model_dump()는 Pydantic 모델을 딕셔너리로 변환 한다.
-# 필드를 하나씩 나열하지 않아도 되므로 필드가 늘어날 때 수정 부담이 줄어든다.
-# {"id": new_id, **book.model_dump()}는 "id를 넣고, 나머지는 모델의 모든 필드를 펼쳐 넣는다"는 뜻한다.
 @app.post("/books", response_model=BookResponse, status_code=status.HTTP_201_CREATED)
 def create_book(book: BookCreate):
-    new_id = max([b["id"] for b in books], default=0) + 1
+    #등록된 도서인지 검증
+    for b in books:
+        if b['title'] == book.title:
+            raise HTTPException(status_code=409, detail="기존에 등록된 도서입니다.")
+    #등록처리
+    new_id = max([b['id'] for b in books]) + 1
+    # new_book = { "id":new_id, "title":book.title, "author":book.author, "year":book.year }
     new_book = {"id": new_id, **book.model_dump()}
     books.append(new_book)
     return new_book
@@ -46,49 +40,96 @@ def create_book(book: BookCreate):
 def read_root():
     return {"message": "FastAPI 첫 서버"}
 
-
 @app.get("/health")
 def health():
-    return {"status": "ok"}
-
+    # print('hello')
+    return {"status":"ok"}
 
 @app.get("/info")
 def info():
     return {"name": "도서 관리 API", "version": "0.1.0"}
 
-
 @app.get("/books")
 def list_books():
     return books
 
-
-# 리터럴 경로는 /books/{book_id}보다 먼저 선언한다
-# 쿼리파라미터(검색용)
+#쿼리파라미터 (검색용)
 @app.get("/books/search")
-def search_books(keyword: str = ""):
+def search_books(keyword: str=""):
     if not keyword:
         return books
-    return [b for b in books if keyword in b["title"]]
+    return [b for b in books if keyword in b['title']]
 
-# 다중 쿼리 파라미터
 @app.get("/books/filter")
-def filter_books(author: str = "", sort: str = ""):
+def filter_books(author: str="", sort: str=""):
     result = books
     if author:
-        result = [b for b in result if b["author"] == author]
+        result = [ b for b in result if b['author'] == author] #리스트컴프리헨션
     if sort == "year":
-        result = sorted(result, key=lambda b: b["year"])
+        result = sorted(result, key=lambda b : b['year'])
     return result
 
-
-@app.get("/books/page")
-def page_books(skip: int = 0, limit: int = 2):
-    return books[skip: skip + limit]
-
-# 경로파라미터
+#경로파라미터
 @app.get("/books/{book_id}")
+# @app.get("/books/book_id")
 def read_book(book_id: int):
     for book in books:
-        if book["id"] == book_id:
+        if book['id'] == book_id:
             return book
-    return {"error": "not found"}
+    # return {"error": "not found"}
+    raise HTTPException(status_code=404, detail="도서를 찾을 수 없습니다")
+
+# 바이브코딩으로 추가한 리뷰 엔드포인트
+reviews: list[ReviewResponse] = []
+
+@app.post(
+    "/reviews",
+    response_model=ReviewResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_review(review: ReviewCreate):
+    read_book(review.book_id)
+
+    new_review = ReviewResponse(id=len(reviews) + 1, **review.model_dump())
+    reviews.append(new_review)
+    return new_review
+
+@app.get("/books/{book_id}/reviews", response_model=list[ReviewResponse])
+def list_book_reviews(book_id: int):
+    read_book(book_id)
+    return [review for review in reviews if review.book_id == book_id]
+
+
+# 비동기 실험
+import asyncio
+import time
+
+# 정상적인 비동기 처리
+@app.get("/slow-async")
+async def slow_async():
+    await asyncio.sleep(3)
+    return {"type": "async", "message": "3초 대기 완료"}
+
+# 비동기 대상 지정을 하지 않은 코드
+@app.get("/slow-block")
+async def slow_block():
+    time.sleep(3)
+    return {"type": "block", "message": "3초 대기 완료"}
+
+
+# 비동기 방식의 외부 엔드포인트(API)호출 
+import httpx
+
+from external_api import fetch_weather
+
+@app.get("/weather/raw")
+async def weather_raw():
+    return fetch_weather()    
+
+
+# 온도 조회 엔드포인트 구현
+# 온도정보 엔드포인트 정의
+@app.get('/weather', response_model=WeatherResponse )
+async def weather(latitude:float=36.8, longitude:float=127.1):
+    
+    return await fetch_weather(latitude, longitude)
